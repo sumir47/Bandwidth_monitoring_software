@@ -1,0 +1,15 @@
+# Virtual environment & Python cache
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Archive and duplicate root image (static/61764.jpg is used by the app)
+bw_monitor.rar
+/61764.jpg
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

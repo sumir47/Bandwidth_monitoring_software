@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Red Shield Bandwidth Monitor</title>
+
+    <style>
+        body {
+            background:
+                linear-gradient(rgba(10, 18, 24, 0.66), rgba(10, 18, 24, 0.66)),
+                url("/static/61764.jpg") center / cover no-repeat fixed;
+            color: white;
+            font-family: Arial;
+            text-align: center;
+            padding: 20px;
+        }
+
+        .card {
+            background: #1e1e1e;
+            padding: 20px;
+            margin: auto;
+            width: 400px;
+            border-radius: 10px;
+        }
+
+        .controls {
+            display: flex;
+            justify-content: center;
+            gap: 12px;
+        }
+
+        button {
+            padding: 12px 25px;
+            background: #00bcd4;
+            border: none;
+            color: white;
+            font-size: 18px;
+            cursor: pointer;
+            border-radius: 5px;
+        }
+
+        button:disabled {
+            background: #5f7f84;
+            cursor: not-allowed;
+        }
+
+        h1 {
+            margin-bottom: 30px;
+        }
+
+        .speed {
+            font-size: 28px;
+            margin-top: 20px;
+        }
+
+        #status {
+            min-height: 24px;
+            margin-top: 16px;
+            color: #9fe6f0;
+            font-size: 15px;
+        }
+
+        .server-info {
+            margin-top: 14px;
+            color: #c7d4d7;
+            font-size: 14px;
+            line-height: 1.5;
+        }
+
+        canvas {
+            margin-top: 30px;
+            background: linear-gradient(180deg, #fcfeff 0%, #eef7fb 100%);
+            border-radius: 10px;
+            box-shadow: 0 18px 40px rgba(0, 0, 0, 0.24);
+        }
+    </style>
+</head>
+<body>
+
+<h1>Red Shield Bandwidth Monitor</h1>
+
+<div class="card">
+
+    <div class="controls">
+        <button id="startButton" onclick="startMonitoring()">START</button>
+        <button id="stopButton" onclick="stopMonitoring()" disabled>STOP</button>
+    </div>
+
+    <div id="status"></div>
+
+    <div class="server-info">
+        Server IP: <span id="serverIp">Detecting...</span>
+    </div>
+
+    <div class="speed">
+        Download: <span id="download">0</span> Mbps
+    </div>
+
+    <div class="speed">
+        Upload: <span id="upload">0</span> Mbps
+    </div>
+
+</div>
+
+<canvas id="speedChart" width="800" height="400"></canvas>
+
+<script>
+
+const startButton = document.getElementById('startButton');
+const stopButton = document.getElementById('stopButton');
+const downloadText = document.getElementById('download');
+const uploadText = document.getElementById('upload');
+const statusText = document.getElementById('status');
+const serverIpText = document.getElementById('serverIp');
+const canvas = document.getElementById('speedChart');
+const ctx = canvas.getContext('2d');
+let testInProgress = false;
+let monitoringActive = false;
+const samples = [];
+const serverBaseUrl = window.location.origin;
+let consecutiveFailures = 0;
+const requestTimeoutMs = 5000;
+
+async function fetchWithTimeout(url, options = {}) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), requestTimeoutMs);
+
+    try {
+        return await fetch(url, {
+            ...options,
+            signal: controller.signal
+        });
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
+
+async function withTimeout(promise, message) {
+    let timeoutId;
+
+    try {
+        return await Promise.race([
+            promise,
+            new Promise((_, reject) => {
+                timeoutId = setTimeout(() => reject(new Error(message)), requestTimeoutMs);
+            })
+        ]);
+    } finally {
+        clearTimeout(timeoutId);
+    }
+}
+
+function addGraph(download, upload) {
+    samples.push({
+        time: new Date().toLocaleTimeString([], {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+            hour12: false
+        }),
+        download,
+        upload
+    });
+
+    if (samples.length > 20) {
+        samples.shift();
+    }
+
+    drawGraph();
+}
+
+function recordDisconnectedSample() {
+    downloadText.innerText = '0.00';
+    uploadText.innerText = '0.00';
+    addGraph(0, 0);
+}
+
+function drawAxes(maxValue) {
+    ctx.strokeStyle = '#6b7c86';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(50, 20);
+    ctx.lineTo(50, 350);
+    ctx.lineTo(760, 350);
+    ctx.stroke();
+
+    ctx.fillStyle = '#31424b';
+    ctx.font = '12px Segoe UI';
+    ctx.fillText('Speed (Mbps)', 52, 14);
+
+    for (let i = 0; i <= 5; i += 1) {
+        const y = 350 - (i / 5) * 300;
+        const label = `${((maxValue * i) / 5).toFixed(0)} Mbps`;
+        ctx.fillText(label, 6, y + 4);
+        ctx.strokeStyle = '#dbe9ef';
+        ctx.beginPath();
+        ctx.moveTo(50, y);
+        ctx.lineTo(760, y);
+        ctx.stroke();
+    }
+}
+
+function drawSeries(color, key) {
+    if (samples.length === 0) {
+        return;
+    }
+
+    const maxValue = Math.max(
+        10,
+        ...samples.map((sample) => Math.max(sample.download, sample.upload))
+    );
+
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+
+    samples.forEach((sample, index) => {
+        const x = 50 + (index * 710) / Math.max(1, samples.length - 1);
+        const y = 350 - (sample[key] / maxValue) * 300;
+
+        if (index === 0) {
+            ctx.moveTo(x, y);
+        } else {
+            ctx.lineTo(x, y);
+        }
+    });
+
+    ctx.stroke();
+
+    samples.forEach((sample, index) => {
+        const x = 50 + (index * 710) / Math.max(1, samples.length - 1);
+        const y = 350 - (sample[key] / maxValue) * 300;
+
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(x, y, 5.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.arc(x, y, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+    });
+}
+
+function drawLegend() {
+    ctx.font = 'bold 14px Segoe UI';
+    ctx.fillStyle = '#00bcd4';
+    ctx.fillText('Download Mbps', 520, 26);
+    ctx.fillStyle = '#ff7043';
+    ctx.fillText('Upload Mbps', 650, 26);
+}
+
+function drawLabels() {
+    ctx.fillStyle = '#4f616b';
+    ctx.font = '11px Segoe UI';
+    ctx.textAlign = 'center';
+    const labelStep = Math.max(1, Math.ceil(samples.length / 6));
+
+    samples.forEach((sample, index) => {
+        if (index % labelStep !== 0 && index !== samples.length - 1) {
+            return;
+        }
+
+        const x = 50 + (index * 710) / Math.max(1, samples.length - 1);
+        ctx.fillText(sample.time, x, 372);
+    });
+
+    ctx.textAlign = 'start';
+}
+
+function drawValueBadges() {
+    if (samples.length === 0) {
+        return;
+    }
+
+    const latest = samples[samples.length - 1];
+    const badges = [
+        { label: `D ${latest.download.toFixed(2)} Mbps`, color: '#00bcd4', x: 58 },
+        { label: `U ${latest.upload.toFixed(2)} Mbps`, color: '#ff7043', x: 220 }
+    ];
+
+    ctx.font = 'bold 13px Segoe UI';
+
+    badges.forEach((badge) => {
+        ctx.fillStyle = badge.color;
+        ctx.fillRect(badge.x, 28, 132, 28);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText(badge.label, badge.x + 10, 47);
+    });
+}
+
+function drawGraph() {
+    const maxValue = Math.max(
+        10,
+        ...samples.map((sample) => Math.max(sample.download, sample.upload))
+    );
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    drawAxes(maxValue);
+    drawSeries('#00bcd4', 'download');
+    drawSeries('#ff7043', 'upload');
+    drawLegend();
+    drawLabels();
+    drawValueBadges();
+}
+
+function fillRandomBytes(target) {
+    const maxChunkSize = 65536;
+
+    for (let offset = 0; offset < target.length; offset += maxChunkSize) {
+        crypto.getRandomValues(target.subarray(offset, offset + maxChunkSize));
+    }
+}
+
+async function runSingleTest() {
+    if (testInProgress || !monitoringActive) {
+        return;
+    }
+
+    testInProgress = true;
+    statusText.innerText = 'Running download test...';
+
+    try {
+        // DOWNLOAD TEST
+        const startDownload = performance.now();
+
+        const response = await fetchWithTimeout(`${serverBaseUrl}/download`);
+        if (!response.ok) {
+            throw new Error('Download request failed.');
+        }
+
+        const blob = await withTimeout(
+            response.blob(),
+            'Download response timed out.'
+        );
+
+        const endDownload = performance.now();
+
+        const downloadTime = (endDownload - startDownload) / 1000;
+        const downloadSize = blob.size;
+        const downloadMbps =
+            ((downloadSize * 8) / downloadTime / 1024 / 1024).toFixed(2);
+
+        downloadText.innerText = downloadMbps;
+
+        // UPLOAD TEST
+        statusText.innerText = 'Preparing upload test...';
+        const uploadData = new Uint8Array(2 * 1024 * 1024);
+        fillRandomBytes(uploadData);
+
+        statusText.innerText = 'Running upload test...';
+        const startUpload = performance.now();
+
+        const uploadResponse = await fetchWithTimeout(`${serverBaseUrl}/upload`, {
+            method: 'POST',
+            body: uploadData
+        });
+        if (!uploadResponse.ok) {
+            throw new Error('Upload request failed.');
+        }
+
+        await withTimeout(
+            uploadResponse.json(),
+            'Upload response timed out.'
+        );
+
+        const endUpload = performance.now();
+        const uploadTime = (endUpload - startUpload) / 1000;
+        const uploadMbps =
+            ((uploadData.length * 8) / uploadTime / 1024 / 1024).toFixed(2);
+
+        uploadText.innerText = uploadMbps;
+        addGraph(Number(downloadMbps), Number(uploadMbps));
+        consecutiveFailures = 0;
+        statusText.innerText = 'Monitoring...';
+    } catch (error) {
+        consecutiveFailures += 1;
+        recordDisconnectedSample();
+        statusText.innerText = consecutiveFailures > 1
+            ? 'Server disconnected'
+            : (error.message || 'Test failed.');
+    } finally {
+        testInProgress = false;
+    }
+}
+
+async function loadServerInfo() {
+    try {
+        const response = await fetchWithTimeout(`${serverBaseUrl}/server-info`);
+        if (!response.ok) {
+            throw new Error('Unable to detect server.');
+        }
+
+        const data = await withTimeout(
+            response.json(),
+            'Server info response timed out.'
+        );
+        serverIpText.innerText = data.server_ip || window.location.hostname;
+        statusText.innerText = `Connected to server ${serverIpText.innerText}`;
+    } catch (error) {
+        serverIpText.innerText = window.location.hostname || 'Unknown';
+        statusText.innerText = 'Connected, but server identity could not be confirmed.';
+    }
+}
+
+async function monitoringLoop() {
+    while (monitoringActive) {
+        await runSingleTest();
+
+        if (!monitoringActive) {
+            break;
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+}
+
+function startMonitoring() {
+    if (monitoringActive) {
+        return;
+    }
+
+    monitoringActive = true;
+    startButton.disabled = true;
+    stopButton.disabled = false;
+    statusText.innerText = 'Starting monitor...';
+    monitoringLoop();
+}
+
+function stopMonitoring() {
+    monitoringActive = false;
+    startButton.disabled = false;
+    stopButton.disabled = true;
+
+    if (!testInProgress) {
+        statusText.innerText = 'Stopped.';
+    } else {
+        statusText.innerText = 'Stopping after current sample...';
+    }
+}
+
+drawGraph();
+loadServerInfo();
+
+</script>
+
+</body>
+</html>
